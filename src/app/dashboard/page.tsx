@@ -6,6 +6,8 @@ import { PROGRAMME_DURATION_YEARS } from "@/lib/student-dashboard-config";
 import { supabase } from "@/lib/supabase";
 import Link from "next/link";
 import { Avatar, Badge, EmptyState, Skeleton, StatCard } from "@/components/dashboard-ui";
+import { employmentKind } from "@/lib/career-fields";
+import { workInterestOptions } from "@/lib/work-interests";
 
 const section = "surface-card rounded-2xl p-5 sm:p-7";
 const label = "text-xs font-semibold uppercase tracking-wide text-slate-500";
@@ -13,6 +15,7 @@ const icon = (path: string) => <svg aria-hidden="true" viewBox="0 0 24 24" fill=
 
 export default function DashboardPage() {
   const [record, setRecord] = useState<StudentRegistration | null>(null);
+  const [employmentStatusName, setEmploymentStatusName] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
 
@@ -24,6 +27,8 @@ export default function DashboardPage() {
       try {
         const student = await getStudentRegistration(auth.user.id);
         if (!alive) return;
+        const statusId = String(student.employment?.employment_status_id ?? "");
+        setEmploymentStatusName(student.employmentStatuses.find((status) => status.id === statusId)?.name ?? "");
         setRecord(student);
       } catch (cause) {
         console.error("Student dashboard load failed:", cause);
@@ -44,10 +49,26 @@ export default function DashboardPage() {
   const progress = startYear && timelineEndYear && timelineEndYear > startYear ? Math.max(0, Math.min(100, Math.round(((currentYear - startYear) / (timelineEndYear - startYear)) * 100))) : 0;
   const currentLabelPosition = Math.max(12, Math.min(88, progress));
   const location = [profile?.city, profile?.state, profile?.country].filter(Boolean).join(", ");
+  const statusKind = employmentKind(employmentStatusName);
+  const previousEmployment = (record?.employmentHistory ?? []).filter((row) => {
+    if (!String(row.employer_name ?? "").trim()) return false;
+    const kind = employmentKind(record?.employmentStatuses.find((status) => status.id === row.employment_status_id)?.name ?? "");
+    return kind !== "further_studies" && (!row.is_current || kind === "unemployed");
+  }).map((row) => String(row.employer_name));
+  const organizationLabel = statusKind === "further_studies" ? "Current school" : statusKind === "unemployed" ? "Previous work experience" : "Employer";
+  const organizationValue = statusKind === "further_studies"
+    ? [record?.furtherStudies?.institution_name, record?.furtherStudies?.city, record?.furtherStudies?.country].filter(Boolean).join(", ")
+    : statusKind === "unemployed"
+      ? previousEmployment.join(", ") || "None"
+      : record?.employment?.employer_name;
+  const displayedRole = statusKind === "employed" || statusKind === "other" ? record?.employment?.job_title : "";
+  const workInterestLabels = record?.workInterests.map((interest) => interest.option_code === "others"
+    ? interest.custom_interest
+    : workInterestOptions.find((option) => option.code === interest.option_code)?.label ?? interest.option_code) ?? [];
   const details = [
     { group: "Contact", rows: [["Email", profile?.email], ["Phone", profile?.phone], ["Location", location]] },
     { group: "Programme", rows: [["Programme", academic?.degree_type], ["Academic status", academic?.academic_status], ["Admission year", academic?.admission_year]] },
-    { group: "Career", rows: [["Current role", record?.employment?.job_title], ["Employer", record?.employment?.employer_name], ["Skills", record?.skills.length ? `${record.skills.length} recorded` : record?.preference?.no_side_skills ? "No side skills" : "Not provided"]] },
+    { group: "Career", rows: [["Employment status", employmentStatusName], ["Current role", displayedRole], [organizationLabel, organizationValue], ["Work interests", workInterestLabels.filter(Boolean).join(", ")], ["Skills", record?.skills.length || record?.customSkills.length ? `${(record?.skills.length ?? 0) + (record?.customSkills.length ?? 0)} recorded` : record?.preference?.no_side_skills ? "No side skills" : "Not provided"]] },
   ].map((group) => ({ ...group, rows: group.rows.map(([name, value]) => ({ name: String(name), value: value === null || value === undefined || value === "" ? "" : String(value) })) }));
   const filledDetails = details.flatMap((group) => group.rows).filter((row) => row.value).length;
   const firstName = String(profile?.first_name ?? "");
@@ -70,7 +91,7 @@ export default function DashboardPage() {
         <StatCard label="Programme" value={String(academic?.degree_type || "Not provided")} icon={icon("book")} />
         <StatCard label="Academic status" value={String(academic?.academic_status || "Not provided")} icon={icon("person")} />
         <StatCard label="Skills" value={record.skills.length ? `${record.skills.length} recorded` : record.preference?.no_side_skills ? "No side skills" : "0 recorded"} icon={icon("briefcase")} />
-        <StatCard label="Profile completeness" value={`${filledDetails} of 9 details`} icon={icon("chart")} />
+        <StatCard label="Profile completeness" value={`${filledDetails} of ${details.flatMap((group) => group.rows).length} details`} icon={icon("chart")} />
       </section>
       <div className="grid items-start gap-5 lg:grid-cols-[1.6fr_1fr]">
         <div className="space-y-5">

@@ -9,25 +9,33 @@ import { getStudentRegistration, registrationResumeStep } from "@/lib/student-re
 import { RegistrationStepper } from "@/components/registration-stepper";
 import { Toast } from "@/components/toast";
 import { RegistrationSidebar } from "@/components/registration-sidebar";
+import { employmentKind, facultyDisplayName, jobTitleChoice, jobTitleOptions } from "@/lib/career-fields";
+import { deactivateFurtherStudies, saveEmploymentStatus, saveFurtherStudies, syncCustomSkills, syncWorkInterests } from "@/lib/student-features";
+import { workInterestOptions as defaultWorkInterestOptions } from "@/lib/work-interests";
 
 type Draft = {
   firstName: string; middleName: string; lastName: string; email: string; phone: string;
   country: string; state: string; city: string; programme: string; degreeType: string;
   admissionYear: string; programmeStartDate: string; academicStatus: string; graduationDate: string;
-  skills: string[]; noSideSkills: boolean; employmentStatus: string; currentEmployer: string; jobTitle: string;
+  skills: string[]; customSkills: string[]; newCustomSkill: string; noSideSkills: boolean; employmentStatus: string; currentEmployer: string; noPreviousExperience: boolean; jobTitle: string;
   workCountry: string; workState: string; workCity: string; yearsExperience: string; careerInterest: string;
+  furtherInstitution: string; furtherCity: string; furtherCountry: string;
+  workInterests: string[]; customWorkInterests: string[]; newCustomWorkInterest: string; othersSelected: boolean;
+  previousEmployment: string[];
 };
 const DRAFT_KEY = "postgraduate-registration-draft";
 const initial: Draft = {
   firstName: "", middleName: "", lastName: "", email: "", phone: "", country: "Nigeria", state: "", city: "",
   programme: "", degreeType: "", admissionYear: "", programmeStartDate: "", academicStatus: "In Progress", graduationDate: "",
-  skills: [], noSideSkills: false, employmentStatus: "", currentEmployer: "", jobTitle: "Student", workCountry: "Nigeria", workState: "", workCity: "",
-  yearsExperience: "", careerInterest: "",
+  skills: [], customSkills: [], newCustomSkill: "", noSideSkills: false, employmentStatus: "", currentEmployer: "", noPreviousExperience: false, jobTitle: "Student", workCountry: "Nigeria", workState: "", workCity: "",
+  yearsExperience: "", careerInterest: "", furtherInstitution: "", furtherCity: "", furtherCountry: "Nigeria",
+  workInterests: [], customWorkInterests: [], newCustomWorkInterest: "", othersSelected: false, previousEmployment: [],
 };
 type Row = { id: string; name: string };
 type Programme = { id: string; degree_type: string };
 type Location = { id: string; name: string; state_id?: string };
 type Skill = { id: string; name: string; category_id?: string | null; category?: string };
+type InterestOption = { code: string; label: string; is_custom?: boolean };
 const steps = ["Personal", "Academic", "Skills", "Career", "Review"];
 const control = "w-full rounded-xl border border-slate-300 bg-card px-4 py-3 text-sm text-slate-800 outline-none transition focus-visible:border-[#1d56a0] focus-visible:ring-4 focus-visible:ring-teal-100 disabled:bg-slate-100 read-only:bg-slate-100";
 const motion = "transition-all duration-200 hover:-translate-y-0.5 hover:scale-[1.02] hover:shadow-md focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-200";
@@ -43,6 +51,7 @@ export default function RegisterPage() {
   const [states, setStates] = useState<Location[]>([]);
   const [cities, setCities] = useState<Location[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [interestOptions, setInterestOptions] = useState<InterestOption[]>(defaultWorkInterestOptions.map((option) => ({ ...option })));
   const [facultyId, setFacultyId] = useState("");
   const [departmentId, setDepartmentId] = useState("");
   const [skillQuery, setSkillQuery] = useState("");
@@ -71,7 +80,16 @@ export default function RegisterPage() {
         const parsed = JSON.parse(restored) as Partial<Draft> & { data?: Partial<Draft>; step?: number };
         const savedData = parsed.data ?? parsed;
         const noSideSkills = Boolean(savedData.noSideSkills);
-        const safeDraft = { ...initial, ...savedData, skills: noSideSkills ? [] : Array.isArray(savedData.skills) ? savedData.skills : [], noSideSkills };
+          const safeDraft = {
+          ...initial, ...savedData,
+          skills: noSideSkills ? [] : Array.isArray(savedData.skills) ? savedData.skills : [],
+          customSkills: noSideSkills ? [] : Array.isArray(savedData.customSkills) ? savedData.customSkills : [],
+          workInterests: Array.isArray(savedData.workInterests) ? savedData.workInterests : [],
+          customWorkInterests: Array.isArray(savedData.customWorkInterests) ? savedData.customWorkInterests : [],
+          othersSelected: Boolean(savedData.othersSelected) || (Array.isArray(savedData.customWorkInterests) && savedData.customWorkInterests.length > 0),
+          previousEmployment: Array.isArray(savedData.previousEmployment) ? savedData.previousEmployment : [],
+          noSideSkills,
+        };
         setData(safeDraft);
         if (typeof parsed.step === "number" && parsed.step >= 1 && parsed.step <= 5) setStep(parsed.step);
       } catch (cause) { console.error("Could not restore registration draft:", cause); }
@@ -91,6 +109,15 @@ export default function RegisterPage() {
           const profile = record.profile ?? {};
           const academic = record.academic ?? {};
           const employment = record.employment ?? {};
+          const selectedStatusName = record.employmentStatuses.find((status) => status.id === employment.employment_status_id)?.name ?? "";
+          const selectedKind = employmentKind(selectedStatusName);
+          const previousEmployment = record.employmentHistory
+            .filter((row) => String(row.employer_name ?? "").trim())
+            .filter((row) => {
+              const kind = employmentKind(record.employmentStatuses.find((status) => status.id === row.employment_status_id)?.name ?? "");
+              return kind !== "further_studies";
+            })
+            .map((row) => String(row.employer_name));
           const saved = {
             ...initial,
             firstName: String(profile.first_name ?? authData.user.user_metadata?.first_name ?? ""),
@@ -98,8 +125,12 @@ export default function RegisterPage() {
             lastName: String(profile.last_name ?? authData.user.user_metadata?.last_name ?? ""),
             email: String(profile.email ?? authData.user.email ?? ""), phone: String(profile.phone ?? ""), country: String(profile.country ?? "Nigeria"), state: String(profile.state ?? ""), city: String(profile.city ?? ""),
             programme: String(academic.programme_id ?? ""), degreeType: String(academic.degree_type ?? ""), admissionYear: academic.admission_year ? String(academic.admission_year) : "", programmeStartDate: String(academic.programme_start_date ?? ""), academicStatus: String(academic.academic_status ?? "In Progress"), graduationDate: String(academic.graduation_date ?? "").slice(0, 7),
-            skills: record.skills.map((skill) => skill.skill_id), noSideSkills: Boolean(record.preference?.no_side_skills),
-            employmentStatus: String(employment.employment_status_id ?? ""), currentEmployer: String(employment.employer_name ?? ""), jobTitle: String(employment.job_title ?? "Student"), workCountry: String(employment.country ?? "Nigeria"), workState: "", workCity: "", yearsExperience: "", careerInterest: "",
+            skills: record.skills.map((skill) => skill.skill_id), customSkills: record.customSkills.map((skill) => skill.name), noSideSkills: Boolean(record.preference?.no_side_skills),
+            employmentStatus: String(employment.employment_status_id ?? ""), currentEmployer: selectedKind === "employed" || selectedKind === "other" ? String(employment.employer_name ?? "") : "", noPreviousExperience: previousEmployment.length === 0, previousEmployment, jobTitle: String(employment.job_title ?? "Student"), workCountry: "Nigeria", workState: "", workCity: "", yearsExperience: "", careerInterest: "",
+            furtherInstitution: String(record.furtherStudies?.institution_name ?? ""), furtherCity: String(record.furtherStudies?.city ?? ""), furtherCountry: String(record.furtherStudies?.country ?? "Nigeria"),
+            workInterests: record.workInterests.filter((item) => item.option_code !== "others").map((item) => item.option_code),
+            customWorkInterests: record.workInterests.filter((item) => item.option_code === "others").map((item) => String(item.custom_interest ?? "")).filter(Boolean),
+            othersSelected: record.workInterests.some((item) => item.option_code === "others"),
           };
           setData(saved);
           setStep(registrationResumeStep(record) || 5);
@@ -157,8 +188,9 @@ export default function RegisterPage() {
         supabase.from("employment_statuses").select("id,name").order("name"),
         supabase.from("states").select("id,name").eq("country", "Nigeria").order("name"),
         supabase.from("skills").select("id,name,category_id,skill_categories(name)").order("name"),
+        supabase.from("work_interest_options").select("code,label,is_custom").eq("is_active", true).order("label"),
       ]);
-      const [facultyResult, statusResult, stateResult, skillResult] = tasks;
+      const [facultyResult, statusResult, stateResult, skillResult, interestResult] = tasks;
       if (facultyResult.error) report("Faculties", facultyResult.error); else setFaculties(facultyResult.data ?? []);
       if (statusResult.error) report("Employment statuses", statusResult.error); else setStatuses(statusResult.data ?? []);
       if (stateResult.error) report("States", stateResult.error); else setStates(stateResult.data ?? []);
@@ -167,6 +199,8 @@ export default function RegisterPage() {
         const rel = row.skill_categories as unknown as { name?: string } | { name?: string }[] | null;
         return { ...row, category: Array.isArray(rel) ? rel[0]?.name : rel?.name };
       }));
+      if (interestResult.error) report("Work interests", interestResult.error);
+      else setInterestOptions(interestResult.data?.length ? interestResult.data : defaultWorkInterestOptions.map((option) => ({ ...option })));
     })();
   }, [ready]);
 
@@ -194,6 +228,8 @@ export default function RegisterPage() {
 
   const selectedProgramme = programmes.find((item) => item.id === data.programme);
   const selectedStatus = statuses.find((item) => item.id === data.employmentStatus);
+  const selectedEmploymentKind = employmentKind(selectedStatus?.name ?? "");
+  const selectedJobTitle = jobTitleChoice(data.jobTitle);
   const selectedFaculty = faculties.find((item) => item.id === facultyId);
   const selectedDepartment = departments.find((item) => item.id === departmentId);
   const graduationRequired = data.academicStatus === "Completed" || data.academicStatus === "Graduated";
@@ -214,7 +250,7 @@ export default function RegisterPage() {
     return ["Professional Skills", "Side Skills", "Other Skills"].map((title) => ({ title, items: matches.filter((skill) => groupFor(skill) === title) }));
   }, [skills, skillQuery]);
   const academicReview: [string, string][] = [
-    ["Faculty", selectedFaculty?.name ?? ""],
+    ["Faculty", selectedFaculty ? facultyDisplayName(selectedFaculty.name) : ""],
     ["Department", selectedDepartment?.name ?? ""],
     ["Programme / Degree", selectedProgramme?.degree_type ?? ""],
     ["Admission Year", data.admissionYear],
@@ -271,14 +307,29 @@ export default function RegisterPage() {
       const { error: skillsError } = await supabase.from("student_skills").upsert(selectedSkills.map((skill_id) => ({ student_id: uid, skill_id, proficiency: "Beginner" })), { onConflict: "student_id,skill_id" });
       if (skillsError) { console.error("Student skills save failed:", skillsError); setError("Your profile and academic details were saved, but skills could not be saved. Please try again."); setLoading(false); return; }
     }
-    const employment = { student_id: uid, employment_status_id: data.employmentStatus, job_title: data.jobTitle.trim() || "Student", employer_name: data.currentEmployer || null, country: data.workCountry, state: states.find((item) => item.id === data.workState)?.name ?? null, city: cities.find((item) => item.id === data.workCity)?.name ?? null, is_current: true };
-    const { data: currentEmployment, error: employmentLookupError } = await supabase.from("employment_history").select("id").eq("student_id", uid).eq("is_current", true).limit(1).maybeSingle();
-    if (employmentLookupError) { console.error("Employment lookup failed:", employmentLookupError); setError("Your registration could not be saved. Please try again later."); setLoading(false); return; }
-    const employmentWrite = currentEmployment?.id
-      ? await supabase.from("employment_history").update(employment).eq("id", currentEmployment.id)
-      : await supabase.from("employment_history").insert(employment);
-    const employmentError = employmentWrite.error;
-    if (employmentError) { console.error("Employment details save failed:", employmentError); setError("Your profile was saved, but employment details could not be saved. Please try again."); setLoading(false); return; }
+    try {
+      if (selectedEmploymentKind === "further_studies") {
+        await saveFurtherStudies(uid, { institution_name: data.furtherInstitution, city: data.furtherCity, country: data.furtherCountry });
+      } else await deactivateFurtherStudies(uid);
+      const jobStatus = selectedEmploymentKind === "employed" || selectedEmploymentKind === "other";
+      await saveEmploymentStatus(uid, data.employmentStatus, selectedStatus?.name ?? "", {
+        job_title: jobStatus ? data.jobTitle.trim() || "Student" : null,
+        employer_name: jobStatus ? data.currentEmployer.trim() || null : null,
+        country: jobStatus ? "Nigeria" : null,
+        state: jobStatus ? states.find((item) => item.id === data.workState)?.name ?? null : null,
+        city: jobStatus ? cities.find((item) => item.id === data.workCity)?.name ?? null : null,
+      });
+      await syncWorkInterests(uid, [
+        ...data.workInterests.map((option_code) => ({ option_code, custom_interest: null })),
+        ...data.customWorkInterests.map((custom_interest) => ({ option_code: "others", custom_interest })),
+      ]);
+      await syncCustomSkills(uid, data.customSkills);
+    } catch (cause) {
+      console.error("Student career details save failed:", cause);
+      setError("Your employment, further-study, work-interest, or custom-skill details could not be saved. Please try again.");
+      setLoading(false);
+      return;
+    }
     window.localStorage.removeItem(DRAFT_KEY); setSubmitted(true); window.location.assign("/dashboard?registered=1");
   }
 
@@ -314,10 +365,38 @@ export default function RegisterPage() {
             <section ref={wizardRef} className="registration-form-section rounded-3xl border border-slate-200 bg-card/95 p-5 shadow-xl shadow-slate-900/5 sm:p-8">
               {error && <div role="alert" className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
         {step === 1 && <form onSubmit={(event) => { event.preventDefault(); go(2); }}><Heading title="Personal Information" description="Tell us about yourself. Your verified email address is shown below."/><div className="grid gap-5 sm:grid-cols-2">{input("First Name", "firstName", { required: true })}{input("Middle Name", "middleName")}{input("Last Name", "lastName", { required: true })}{input("Email Address", "email", { type: "email", required: true, readOnly: true })}{input("Phone / WhatsApp Number", "phone", { required: true })}{select("Country", "country", [{ value: "Nigeria", label: "Nigeria" }], { required: true })}{input("State", "state", { required: true })}{input("City", "city", { required: true })}</div><ActionBar><span aria-hidden="true" /><button className={`rounded-xl bg-[#16265c] px-6 py-3 text-sm font-semibold text-white ${motion}`}>Continue</button></ActionBar></form>}
-        {step === 2 && <><Heading title="Academic Information" description="Select your faculty, department, and programme in order."/><div className="grid gap-5 sm:grid-cols-2"><label className="text-sm font-medium text-slate-700">Faculty<select className={`${control} mt-2`} value={facultyId} required onChange={(e) => updateFaculty(e.target.value)}><option value="">Select faculty</option>{faculties.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label><label className="text-sm font-medium text-slate-700">Department<select className={`${control} mt-2`} value={departmentId} required disabled={!facultyId} onChange={(e) => updateDepartment(e.target.value)}><option value="">{facultyId ? "Select department" : "Select faculty first"}</option>{departments.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label><label className="text-sm font-medium text-slate-700">Programme / Degree<select className={`${control} mt-2`} value={data.programme} required disabled={!departmentId} onChange={(e) => { const p = programmes.find((x) => x.id === e.target.value); setField("programme", e.target.value); setField("degreeType", p?.degree_type ?? ""); }}><option value="">{departmentId ? "Select programme" : "Select department first"}</option>{programmes.map((x) => <option key={x.id} value={x.id}>{x.degree_type}</option>)}</select></label>{input("Admission Year", "admissionYear", { type: "number", min: "1950", max: "2100", required: true })}{input("Programme Start Date", "programmeStartDate", { type: "date", required: true })}{select("Academic Status", "academicStatus", ["In Progress", "Completed", "Graduated"].map((x) => ({ value: x, label: x })), { required: true })}{graduationRequired && input("Graduation Date (Date of Senate Approval)", "graduationDate", { type: "month", required: true })}</div><Nav back={() => go(1)} next={() => { if (!selectedProgramme || !data.admissionYear || !data.programmeStartDate || !data.academicStatus || (graduationRequired && !data.graduationDate)) { setError("Complete the faculty, department, programme, admission year, start date, and applicable graduation date before continuing."); return; } go(3); }}/></>}
-        {step === 3 && <><Heading title="Skills" description="Select one or more skills in this section."/><p className="mb-4 text-sm leading-6 text-slate-600">Skills you add can work in your favour when job opportunities and recommendations are considered. Certification in a skill is an added advantage.</p><label className="mb-4 flex items-center gap-3 rounded-xl border border-slate-200 bg-card px-4 py-3 text-sm font-semibold text-slate-700"><input type="checkbox" checked={data.noSideSkills} onChange={(event) => setData((old) => ({ ...old, noSideSkills: event.target.checked, skills: event.target.checked ? [] : old.skills }))}/>I have no side skills to add</label><input ref={skillSearchRef} data-autofocus disabled={data.noSideSkills} className={control} placeholder="Try: Communication, Teamwork, Research, Data analysis, Project management" aria-label="Search skills" value={skillQuery} onChange={(e) => setSkillQuery(e.target.value)}/>{data.skills.length > 0 && !data.noSideSkills && <ul className="mt-4 flex flex-wrap gap-2" aria-label="Selected skills">{skills.filter((s) => data.skills.includes(s.id)).map((s) => <li key={s.id}><button type="button" onClick={() => setData((old) => ({ ...old, skills: old.skills.filter((id) => id !== s.id) }))} className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-900">{s.name}<span aria-hidden="true">&times;</span><span className="sr-only"> remove</span></button></li>)}</ul>}{!skillQuery.trim() && !data.noSideSkills && <p className="mt-5 flex items-center gap-2 text-sm text-slate-500"><span aria-hidden="true">&darr;</span>Start typing to display skills available.</p>}<div className="mt-5 max-h-96 space-y-5 overflow-y-auto pr-1">{skillQuery.trim() ? groupedSkills.map((group) => <fieldset key={group.title} disabled={data.noSideSkills} className="rounded-2xl border border-slate-200 p-4 disabled:opacity-50"><legend className="px-2 font-semibold text-[#16265c]">{group.title}</legend><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{group.items.map((skill) => <label key={skill.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-blue-50"><input type="checkbox" checked={data.skills.includes(skill.id)} onChange={(e) => { const adding = e.target.checked; setData((old) => ({ ...old, noSideSkills: false, skills: adding ? [...old.skills, skill.id] : old.skills.filter((id) => id !== skill.id) })); if (adding) { setSkillQuery(""); skillSearchRef.current?.focus(); } }}/>{skill.name}</label>)}</div>{!group.items.length && <p className="text-sm text-slate-500">No skills found in this group.</p>}</fieldset>) : null}</div>{skillQuery.trim() && !data.noSideSkills && <p className="mt-2 text-center text-xs text-slate-500"><span aria-hidden="true">&darr;</span> Scroll for more skills</p>}<Nav back={() => go(2)} next={() => go(4)}/></>}
-        {step === 4 && <><Heading title="Career Information" description="Tell us about current employment and career interests."/><div className="grid gap-5 sm:grid-cols-2"><label className="text-sm font-medium text-slate-700">Current Employment Status<select className={`${control} mt-2`} required value={data.employmentStatus} onChange={(e) => setField("employmentStatus", e.target.value)}><option value="">Select status</option>{statuses.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>{input("Current Employer / Organization", "currentEmployer", { placeholder: "Leave blank if not applicable" })}{input("Current Job Title", "jobTitle", { placeholder: "Student" })}{select("Years of Work Experience", "yearsExperience", ["No experience", "Less than 1 year", "1–3 years", "4–6 years", "7–10 years", "More than 10 years"].map((x) => ({ value: x, label: x })))}<label className="text-sm font-medium text-slate-700">Work Country<select className={`${control} mt-2`} value="Nigeria" disabled><option>Nigeria</option></select></label><label className="text-sm font-medium text-slate-700">Work State<select className={`${control} mt-2`} required value={data.workState} onChange={(e) => { setField("workState", e.target.value); setField("workCity", ""); }}><option value="">Select state</option>{states.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label><label className="text-sm font-medium text-slate-700">Work City<select className={`${control} mt-2`} required disabled={!data.workState} value={data.workCity} onChange={(e) => setField("workCity", e.target.value)}><option value="">{data.workState ? "Select city" : "Select state first"}</option>{cities.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label><label className="text-sm font-medium text-slate-700 sm:col-span-2">Career Interests<textarea className={`${control} mt-2`} rows={3} value={data.careerInterest} onChange={(e) => setField("careerInterest", e.target.value)} placeholder="What opportunities interest you?"/></label></div><Nav back={() => go(3)} next={() => { if (!data.employmentStatus || !data.workState || !data.workCity) { setError("Select your employment status and work location."); return; } go(5); }}/></>}
-        {step === 5 && <form onSubmit={submitRegistration}><Heading title="Review Your Information" description="Confirm the details below before saving your registration."/><Review title="Personal Information" items={[["Name", `${data.firstName} ${data.middleName} ${data.lastName}`], ["Email", data.email], ["Phone", data.phone], ["Location", `${data.city}, ${data.state}, ${data.country}`]]}/><Review title="Academic Information" items={academicReview}/><Review title="Skills" items={[["Selected skills", data.noSideSkills ? "No side skills" : skills.filter((s) => data.skills.includes(s.id)).map((s) => s.name).join(", ") || "Not provided"]]}/><Review title="Career Information" items={[["Employment Status", selectedStatus?.name ?? ""], ["Employer", data.currentEmployer || "Not applicable"], ["Job Title", data.jobTitle.trim() || "Student"], ["Work Location", `${cities.find((x) => x.id === data.workCity)?.name ?? ""}, ${states.find((x) => x.id === data.workState)?.name ?? ""}, Nigeria`], ["Experience", data.yearsExperience || "Not provided"], ["Career Interests", data.careerInterest || "Not provided"]]}/>{!submitted && <Nav back={() => go(4)} submit busy={loading}/>}</form>}
+        {step === 2 && <><Heading title="Academic Information" description="Select your faculty, department, and programme in order."/><div className="grid gap-5 sm:grid-cols-2"><label className="text-sm font-medium text-slate-700">Faculty<select className={`${control} mt-2`} value={facultyId} required onChange={(e) => updateFaculty(e.target.value)}><option value="">Select faculty</option>{faculties.map((x) => <option key={x.id} value={x.id}>{facultyDisplayName(x.name)}</option>)}</select></label><label className="text-sm font-medium text-slate-700">Department<select className={`${control} mt-2`} value={departmentId} required disabled={!facultyId} onChange={(e) => updateDepartment(e.target.value)}><option value="">{facultyId ? "Select department" : "Select faculty first"}</option>{departments.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label><label className="text-sm font-medium text-slate-700">Programme / Degree<select className={`${control} mt-2`} value={data.programme} required disabled={!departmentId} onChange={(e) => { const p = programmes.find((x) => x.id === e.target.value); setField("programme", e.target.value); setField("degreeType", p?.degree_type ?? ""); }}><option value="">{departmentId ? "Select programme" : "Select department first"}</option>{programmes.map((x) => <option key={x.id} value={x.id}>{x.degree_type}</option>)}</select></label>{input("Admission Year", "admissionYear", { type: "number", min: "1950", max: "2100", required: true })}{input("Programme Start Date", "programmeStartDate", { type: "date", required: true })}{select("Academic Status", "academicStatus", ["In Progress", "Completed", "Graduated"].map((x) => ({ value: x, label: x })), { required: true })}{graduationRequired && input("Graduation Date (Date of Senate Approval)", "graduationDate", { type: "month", required: true })}</div><Nav back={() => go(1)} next={() => { if (!selectedProgramme || !data.admissionYear || !data.programmeStartDate || !data.academicStatus || (graduationRequired && !data.graduationDate)) { setError("Complete the faculty, department, programme, admission year, start date, and applicable graduation date before continuing."); return; } go(3); }}/></>}
+        {step === 3 && <>
+          <Heading title="Skills" description="Select one or more standard skills or add your own." />
+          <p className="mb-4 text-sm leading-6 text-slate-600">Skills you add can work in your favour when job opportunities and recommendations are considered. Certification in a skill is an added advantage.</p>
+          <label className="mb-4 flex items-center gap-3 rounded-xl border border-slate-200 bg-card px-4 py-3 text-sm font-semibold text-slate-700"><input type="checkbox" checked={data.noSideSkills} onChange={(event) => setData((old) => ({ ...old, noSideSkills: event.target.checked, skills: event.target.checked ? [] : old.skills }))} />I have no side skills to add</label>
+          <input ref={skillSearchRef} data-autofocus disabled={data.noSideSkills} className={control} placeholder="Try: Communication, Teamwork, Research, Data analysis, Project management" aria-label="Search skills" value={skillQuery} onChange={(e) => setSkillQuery(e.target.value)} />
+          {data.skills.length > 0 && !data.noSideSkills && <ul className="mt-4 flex flex-wrap gap-2" aria-label="Selected skills">{skills.filter((s) => data.skills.includes(s.id)).map((s) => <li key={s.id}><button type="button" onClick={() => setData((old) => ({ ...old, skills: old.skills.filter((id) => id !== s.id) }))} className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-900">{s.name}<span aria-hidden="true">&times;</span><span className="sr-only"> remove</span></button></li>)}</ul>}
+          <div className="mt-5 max-h-96 space-y-5 overflow-y-auto pr-1">{skillQuery.trim() ? groupedSkills.map((group) => <fieldset key={group.title} disabled={data.noSideSkills} className="rounded-2xl border border-slate-200 p-4 disabled:opacity-50"><legend className="px-2 font-semibold text-[#16265c]">{group.title}</legend><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{group.items.map((skill) => <label key={skill.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-blue-50"><input type="checkbox" checked={data.skills.includes(skill.id)} onChange={(e) => { const adding = e.target.checked; setData((old) => ({ ...old, noSideSkills: false, skills: adding ? [...old.skills, skill.id] : old.skills.filter((id) => id !== skill.id) })); if (adding) skillSearchRef.current?.focus(); }} />{skill.name}</label>)}</div>{!group.items.length && <p className="text-sm text-slate-500">No skills found in this group.</p>}</fieldset>) : <p className="mt-3 text-sm text-slate-500">Start typing to display available skills.</p>}</div>
+          <fieldset disabled={data.noSideSkills} className="mt-6 rounded-2xl border border-slate-200 p-4 disabled:opacity-50"><legend className="px-2 font-semibold text-[#16265c]">Others</legend><p className="mb-3 text-sm text-slate-600">Add a skill that is not in the shared catalogue.</p><div className="flex flex-col gap-2 sm:flex-row"><input className={control} value={data.newCustomSkill} onChange={(event) => setField("newCustomSkill", event.target.value)} placeholder="Enter a skill" aria-label="Custom skill" /><button type="button" className="button-secondary" onClick={() => { const name = data.newCustomSkill.trim().replace(/\s+/g, " "); if (!name) return; if (data.customSkills.some((skill) => skill.trim().toLowerCase() === name.toLowerCase())) { setError("That custom skill is already selected."); return; } setData((old) => ({ ...old, noSideSkills: false, customSkills: [...old.customSkills, name], newCustomSkill: "" })); setError(""); }}>Add skill</button></div>{data.customSkills.length > 0 && <ul className="mt-4 flex flex-wrap gap-2" aria-label="Custom skills">{data.customSkills.map((skill) => <li key={skill} className="inline-flex items-center gap-2 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-900">{skill}<button type="button" onClick={() => setData((old) => ({ ...old, customSkills: old.customSkills.filter((item) => item !== skill) }))} aria-label={`Remove ${skill}`}>&times;</button></li>)}</ul>}</fieldset>
+          <Nav back={() => go(2)} next={() => go(4)} />
+        </>}
+        {step === 4 && <><Heading title="Career Information" description="Tell us about your employment status and career details."/><div className="grid gap-5 sm:grid-cols-2"><label className="text-sm font-medium text-slate-700">Employment Status<select className={`${control} mt-2`} required value={data.employmentStatus} onChange={(event) => { setField("employmentStatus", event.target.value); setField("workState", ""); setField("workCity", ""); }}><option value="">Select status</option>{statuses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          {selectedEmploymentKind === "employed" && <>
+            <label className="text-sm font-medium text-slate-700">Current Employer<input className={`${control} mt-2`} required value={data.currentEmployer} onChange={(event) => setData((current) => ({ ...current, currentEmployer: event.target.value }))} /></label>
+            <label className="text-sm font-medium text-slate-700">Current Job Title<select className={`${control} mt-2`} value={selectedJobTitle.choice} onChange={(event) => setField("jobTitle", event.target.value === "Other" ? "" : event.target.value)}><option value="Other">Other</option>{jobTitleOptions.map((title) => <option key={title} value={title}>{title}</option>)}</select></label>
+            {selectedJobTitle.choice === "Other" && <label className="text-sm font-medium text-slate-700">Enter job title<input className={`${control} mt-2`} required value={selectedJobTitle.custom} onChange={(event) => setField("jobTitle", event.target.value)} /></label>}
+            {select("Years of Work Experience", "yearsExperience", ["No experience", "Less than 1 year", "1–3 years", "4–6 years", "7–10 years", "More than 10 years"].map((item) => ({ value: item, label: item })))}
+            <label className="text-sm font-medium text-slate-700">Work State<select className={`${control} mt-2`} required value={data.workState} onChange={(event) => { setField("workState", event.target.value); setField("workCity", ""); }}><option value="">Select state</option>{states.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+            <label className="text-sm font-medium text-slate-700">Work City<select className={`${control} mt-2`} required disabled={!data.workState} value={data.workCity} onChange={(event) => setField("workCity", event.target.value)}><option value="">{data.workState ? "Select city" : "Select state first"}</option>{cities.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          </>}
+          {selectedEmploymentKind === "unemployed" && <>
+            <div className="sm:col-span-2"><p className="text-sm font-medium text-slate-700">Previous work experience</p><p className="mt-2 text-sm text-slate-600">{data.previousEmployment.length ? data.previousEmployment.join(", ") : "None"}</p></div>
+          </>}
+          {selectedEmploymentKind === "further_studies" && <>
+            <label className="text-sm font-medium text-slate-700">Current School<input className={`${control} mt-2`} required value={data.furtherInstitution} onChange={(event) => setField("furtherInstitution", event.target.value)} /></label>
+            <label className="text-sm font-medium text-slate-700">City<input className={`${control} mt-2`} required value={data.furtherCity} onChange={(event) => setField("furtherCity", event.target.value)} /></label>
+            <label className="text-sm font-medium text-slate-700">Country<input className={`${control} mt-2`} required value={data.furtherCountry} onChange={(event) => setField("furtherCountry", event.target.value)} /></label>
+          </>}
+          {selectedEmploymentKind === "other" && <>{input("Current Employer / Organization", "currentEmployer", { placeholder: "Leave blank if not applicable" })}{input("Current Job Title", "jobTitle", { placeholder: "Student" })}<label className="text-sm font-medium text-slate-700">Work State<select className={`${control} mt-2`} value={data.workState} onChange={(event) => { setField("workState", event.target.value); setField("workCity", ""); }}><option value="">Select state</option>{states.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label className="text-sm font-medium text-slate-700">Work City<select className={`${control} mt-2`} disabled={!data.workState} value={data.workCity} onChange={(event) => setField("workCity", event.target.value)}><option value="">Select city</option>{cities.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></>}
+          <fieldset className="sm:col-span-2 rounded-2xl border border-slate-200 p-4"><legend className="px-2 font-semibold text-[#16265c]">Work interests</legend><p className="mb-3 text-sm text-slate-600">Select all the areas that interest you.</p><div className="grid gap-2 sm:grid-cols-2">{interestOptions.filter((option) => option.code !== "others").map((option) => <label key={option.code} className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={data.workInterests.includes(option.code)} onChange={(event) => setData((old) => ({ ...old, workInterests: event.target.checked ? [...old.workInterests, option.code] : old.workInterests.filter((code) => code !== option.code) }))} />{option.label}</label>)}</div><label className="mt-4 flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={data.othersSelected} onChange={(event) => setData((old) => ({ ...old, othersSelected: event.target.checked, customWorkInterests: event.target.checked ? old.customWorkInterests : [], newCustomWorkInterest: "" }))} />Others</label>{data.othersSelected && <div className="mt-3"><div className="flex flex-col gap-2 sm:flex-row"><input className={control} value={data.newCustomWorkInterest} onChange={(event) => setField("newCustomWorkInterest", event.target.value)} placeholder="Enter another work interest" aria-label="Custom work interest" /><button type="button" className="button-secondary" onClick={() => { const interest = data.newCustomWorkInterest.trim().replace(/\s+/g, " "); if (!interest) return; if (data.customWorkInterests.some((item) => item.trim().toLowerCase() === interest.toLowerCase())) { setError("That work interest is already selected."); return; } setData((old) => ({ ...old, customWorkInterests: [...old.customWorkInterests, interest], newCustomWorkInterest: "" })); setError(""); }}>Add interest</button></div>{data.customWorkInterests.length > 0 && <ul className="mt-3 flex flex-wrap gap-2">{data.customWorkInterests.map((interest) => <li key={interest} className="inline-flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-900">{interest}<button type="button" onClick={() => setData((old) => ({ ...old, customWorkInterests: old.customWorkInterests.filter((item) => item !== interest) }))} aria-label={`Remove ${interest}`}>&times;</button></li>)}</ul>}</div>}</fieldset>
+        </div><Nav back={() => go(3)} next={() => { const locationMissing = selectedEmploymentKind === "employed" ? !data.workState || !data.workCity : selectedEmploymentKind === "further_studies" ? !data.furtherCountry.trim() || !data.furtherCity.trim() || !data.furtherInstitution.trim() : selectedEmploymentKind === "other" && (!data.workState || !data.workCity); if (!data.employmentStatus || locationMissing) { setError("Complete the fields required for the selected employment status."); return; } go(5); }}/></>}
+        {step === 5 && <form onSubmit={submitRegistration}><Heading title="Review Your Information" description="Confirm the details below before saving your registration."/><Review title="Personal Information" items={[["Name", `${data.firstName} ${data.middleName} ${data.lastName}`], ["Email", data.email], ["Phone", data.phone], ["Location", `${data.city}, ${data.state}, ${data.country}`]]}/><Review title="Academic Information" items={academicReview}/><Review title="Skills" items={[["Selected skills", data.noSideSkills ? "No side skills" : [...skills.filter((s) => data.skills.includes(s.id)).map((s) => s.name), ...data.customSkills].join(", ") || "Not provided"]]}/><Review title="Career Information" items={[["Employment Status", selectedStatus?.name ?? ""], [selectedEmploymentKind === "further_studies" ? "Current School" : selectedEmploymentKind === "unemployed" ? "Previous Work Experience" : "Employer", selectedEmploymentKind === "further_studies" ? data.furtherInstitution : selectedEmploymentKind === "unemployed" ? data.previousEmployment.join(", ") || "None" : data.currentEmployer || "Not provided"], ["Location", selectedEmploymentKind === "further_studies" ? `${data.furtherCity}, ${data.furtherCountry}` : `${cities.find((x) => x.id === data.workCity)?.name ?? ""}, ${states.find((x) => x.id === data.workState)?.name ?? ""}, Nigeria`], ["Work interests", [...interestOptions.filter((option) => data.workInterests.includes(option.code)).map((option) => option.label), ...data.customWorkInterests].join(", ") || "Not provided"]]}/>{!submitted && <Nav back={() => go(4)} submit busy={loading}/>}</form>}
             </section>
           </div>
         </div>

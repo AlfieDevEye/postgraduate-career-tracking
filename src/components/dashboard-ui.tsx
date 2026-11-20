@@ -22,8 +22,14 @@ export function Badge({ tone, children }: { tone: keyof typeof badgeStyles; chil
   return <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${badgeStyles[tone]}`}>{children}</span>;
 }
 
+
 export function Skeleton({ className }: { className: string }) {
-  return <div aria-hidden="true" className={`animate-pulse rounded motion-reduce:animate-none ${className}`} />;
+  return (
+    <div
+      aria-hidden="true"
+      className={`animate-pulse rounded bg-slate-200 dark:bg-slate-700 motion-reduce:animate-none ${className}`}
+    />
+  );
 }
 
 export function EmptyState({ icon, title, body }: { icon: ReactNode; title: string; body: string }) {
